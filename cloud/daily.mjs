@@ -15,6 +15,10 @@ const now = new Date();
 const T = miceReport.kstParts(now);
 const setOut = async (k, v) => { if (process.env.GITHUB_OUTPUT) await fsp.appendFile(process.env.GITHUB_OUTPUT, `${k}=${v}\n`); console.log(`[out] ${k}=${v}`); };
 
+// 대체 실행 시간대 제한(auto): GitHub 예약 실행이 수~수십 시간 늦어지면 자정을 넘겨 '다음 날' 리포트를 먼저 만들어 버린다(2026-12-02·03 사례).
+// PC 아침 루틴(08:30)이 먼저 돌 수 있도록 평일 09:20~21:00(KST)에만 대체 생성한다.
+{ const k = new Date(now.getTime() + 9 * 3600e3); const hm = k.getUTCHours() * 60 + k.getUTCMinutes(); const dow = k.getUTCDay();
+  if (MODE === 'auto' && (dow === 0 || dow === 6 || hm < 9 * 60 + 20 || hm > 21 * 60)) { console.log('대체 실행 시간대(평일 09:20~21:00 KST)가 아님 → 건너뜀', k.toISOString()); await setOut('skip', 'true'); process.exit(0); } }
 const cur = await fsp.readFile('index.html', 'utf8').catch(() => '');
 if (MODE === 'auto' && cur.includes(`기준일 ${T.ymd}`)) { console.log('오늘 리포트가 이미 게시되어 있음 → 건너뜀'); await setOut('skip', 'true'); process.exit(0); }
 await setOut('skip', 'false');
