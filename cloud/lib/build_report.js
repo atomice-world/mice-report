@@ -224,7 +224,7 @@ ${h3(`⑨ 3억 이하 입찰정보 (신규 ${d.counts.newBids}건${d.counts.chan
 
   // ---------- 메일 (Gmail uid 0: momoact@gmail.com → mice@atomice.co.kr) ----------
   async function email(outDir, d, opts = {}) {
-    const html = await fs.readFile(path.join(outDir, 'mail.html'), 'utf8'); const subject = render(d).subject;
+    const html = await fs.readFile(path.join(outDir, 'mail.html'), 'utf8'); const subject = (opts.subjectPrefix || '') + render(d).subject;   // 예: { subjectPrefix: '[정식판] ' }
     const cp = await gmail.openComposer(opts.uid ?? 0, { to: opts.to || 'mice@atomice.co.kr', subject, bodyHtml: html });
     await sleep(2000);
     const body = await cp.locator('[role=textbox][aria-label]').innerText();
