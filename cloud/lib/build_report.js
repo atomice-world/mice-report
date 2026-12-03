@@ -69,6 +69,8 @@ a{color:#1a56db;text-decoration:none;}
   //   kmiceNews:[title], includeBids:[no], excludeBids:[no], includeSpecs:[no], excludeSpecs:[no], flags:{no:'경계'}, winsNote, extraWins:[win], dropWins:[no] }
   function assemble({ g2b, web, prev, ed = {}, now = new Date(), members = [] }) {
     const T = kstParts(now); const today = T.md;
+    // 연말·연초 MM-DD 비교용 키(오늘 기준 ±6개월로 연도 판정): 12월에 01-13 마감이 '지난 날짜'로 빠지던 문제 수정(2026-12-04)
+    const yk = md => { const s = String(md || ''); const m = +s.slice(0, 2), t = +today.slice(0, 2); if (!m) return '1' + s; const df = m - t; return (df < -6 ? '2' : df > 6 ? '0' : '1') + s; };
     const prevCut = prev?.date ? new Date(prev.date + 'T00:00:00+09:00') : new Date(now.getTime() - 86400e3);
     const prevBid = new Map((prev?.bids || []).map(b => [b.no, b]));
     const inc = new Set(ed.includeBids || []), exc = new Set(ed.excludeBids || []);
@@ -81,8 +83,8 @@ a{color:#1a56db;text-decoration:none;}
       const p = prevBid.get(b.bidPbancNo); if (exc.has(b.bidPbancNo)) continue;
       const keep = inc.has(b.bidPbancNo) || p || (b.tier === 'core' && latest.has(b.bidPbancNo));
       if (!keep) continue;
-      let deadline = b.deadline; if (!deadline) { if (p?.deadline && p.deadline >= today) deadline = p.deadline; else if (!inc.has(b.bidPbancNo)) continue; else deadline = '확인 필요'; }
-      if (deadline !== '확인 필요' && deadline.slice(0, 5) < today) continue;
+      let deadline = b.deadline; if (!deadline) { if (p?.deadline && yk(p.deadline) >= yk(today)) deadline = p.deadline; else if (!inc.has(b.bidPbancNo)) continue; else deadline = '확인 필요'; }
+      if (deadline !== '확인 필요' && yk(deadline.slice(0, 5)) < yk(today)) continue;
       const isNew = !p && b.postedISO && new Date(b.postedISO) >= prevCut;
       const changed = p && (p.ord !== b.bidPbancOrd || (b.deadline && p.deadline && p.deadline !== b.deadline));
       const row = { ...b, source: b.source || p?.source || '', flag: (ed.flags || {})[b.bidPbancNo] ?? p?.flag ?? '', event: b.event || (p && !changed ? p.event : null) || undefined, deadline, isNew, changed, oldDeadline: changed && p.deadline !== deadline ? p.deadline : '', today: deadline.slice(0, 5) === today };
@@ -90,9 +92,9 @@ a{color:#1a56db;text-decoration:none;}
       bids.push(row);
     }
     // 전일 목록에 있었는데 G2B 결과에서 사라진 건(마감 전): 그대로 유지
-    for (const p of prev?.bids || []) if (!bids.some(b => b.bidPbancNo === p.no) && !exc.has(p.no) && p.deadline >= today && !/확인/.test(p.deadline))
+    for (const p of prev?.bids || []) if (!bids.some(b => b.bidPbancNo === p.no) && !exc.has(p.no) && yk(p.deadline) >= yk(today) && !/확인/.test(p.deadline))
       bids.push({ name: p.name, org: p.org, prspPrce: p.price, deadline: p.deadline, bidPbancNo: p.no, bidPbancOrd: p.ord, url: p.href || g2bUrl(p.no, p.ord), source: p.source || '', carriedOnly: true, today: p.deadline.slice(0, 5) === today });
-    bids.sort((a, b) => b.deadline.localeCompare(a.deadline));
+    bids.sort((a, b) => yk(b.deadline).localeCompare(yk(a.deadline)));
     // 사전규격
     const prevSpec = new Map((prev?.prespecs || []).map(s => [s.no, s]));
     const sinc = new Set(ed.includeSpecs || []), sexc = new Set(ed.excludeSpecs || []);
@@ -112,7 +114,7 @@ a{color:#1a56db;text-decoration:none;}
     // 캘린더
     const regionOf = new Map((prev?.calendar || []).map(c => [c.name, c.region]));
     const calendar = (web?.kmice?.calendar?.length ? web.kmice.calendar.map(c => ({ period: `${c.start}~${c.end}`, field: c.field, name: c.name, region: (c.region && c.region !== '-') ? c.region : (regionOf.get(c.name) || '-'), start: c.start, end: c.end }))
-      : (prev?.calendar || []).map(c => ({ ...c, start: c.period.slice(0, 5), end: c.period.slice(6, 11) }))).filter(c => c.end >= today).map(c => ({ ...c, ongoing: c.start <= today && c.end >= today }));
+      : (prev?.calendar || []).map(c => ({ ...c, start: c.period.slice(0, 5), end: c.period.slice(6, 11) }))).filter(c => yk(c.end) >= yk(today)).map(c => ({ ...c, ongoing: yk(c.start) <= yk(today) && yk(c.end) >= yk(today) }));
     return { date: T.ymd, md: T.md, dow: T.dow, today, now: now.toISOString(), prevDate: prev?.date, bids, missed, prespecs, wins, newWins, otherWins, calendar, ed,
       counts: { bids: bids.length, newBids: bids.filter(b => b.isNew).length, todayBids: bids.filter(b => b.today).length, changed: bids.filter(b => b.changed).length, specs: prespecs.length, newSpecs: prespecs.filter(s => s.isNew).length, wins: wins.length, newWins: newWins.length } };
   }
