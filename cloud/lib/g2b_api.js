@@ -49,17 +49,17 @@ globalThis.miceG2BApi = (() => {
   // 제목 보조어: 영문 표기·키워드 목록에 없던 회의형 단어 (2026-12-10 'REAIM 아태지역협의회 운영대행사(PCO)', 'R&D Conference' 누락 사례)
   const SWEEP_EXTRA = /PCO|협의회|토론회|간담회|쇼케이스|콘서트형|Conference|Forum|Symposium|Summit|Workshop|Seminar|Congress|Expo|Fair/i;
   async function sweep(opts = {}) {
-    const now = opts.now || new Date(); const t0 = Date.now(); const errors = []; const out = [];
-    for (const [a, b] of windows(now, opts.days || 36)) {
-      const p = { inqryDiv: '1', inqryBgnDt: stamp(a), inqryEndDt: stamp(b, true) };
-      let first; try { first = await call(BID + '/getBidPblancListInfoServc02', p); } catch (e) { errors.push(e.message); continue; }
-      const pages = Math.ceil((first.total || 0) / 999); const res = [first];
-      const r = await pool(Array.from({ length: Math.max(0, pages - 1) }, (_, i) => () => call(BID + '/getBidPblancListInfoServc02', { ...p, pageNo: String(i + 2) })), opts.conc || 8);
-      errors.push(...r.errs); res.push(...r.out.filter(Boolean));
-      for (const x of res) for (const it of x.items) { const nm = String(it.bidNtceNm || '');
-        if (SWEEP_CLS.test(it.pubPrcrmntClsfcNm || '') || KWS.some(w => nm.includes(w)) || SWEEP_EXTRA.test(nm)) out.push(it); }
-    }
-    return { raw: out, stats: { sweepRaw: out.length, sec: Math.round((Date.now() - t0) / 1000), errors } };
+    // 모든 구간의 첫 페이지를 병렬로 받아 총건수를 확인한 뒤, 나머지 페이지도 한 풀에서 병렬 처리(2026-12-11 113초 → 단축)
+    const now = opts.now || new Date(); const t0 = Date.now(); const errors = []; const out = []; const conc = opts.conc || 12;
+    const keep = items => { for (const it of items || []) { const nm = String(it.bidNtceNm || '');
+      if (SWEEP_CLS.test(it.pubPrcrmntClsfcNm || '') || KWS.some(w => nm.includes(w)) || SWEEP_EXTRA.test(nm)) out.push(it); } };
+    const ps = windows(now, opts.days || 36).map(([a, b]) => ({ inqryDiv: '1', inqryBgnDt: stamp(a), inqryEndDt: stamp(b, true) }));
+    const r1 = await pool(ps.map(p => () => call(BID + '/getBidPblancListInfoServc02', p)), conc); errors.push(...r1.errs);
+    const rest = [];
+    r1.out.forEach((x, i) => { if (!x) return; keep(x.items); const pages = Math.ceil((x.total || 0) / 999);
+      for (let pg = 2; pg <= pages; pg++) rest.push(() => call(BID + '/getBidPblancListInfoServc02', { ...ps[i], pageNo: String(pg) })); });
+    const r2 = await pool(rest, conc); errors.push(...r2.errs); r2.out.forEach(x => x && keep(x.items));
+    return { raw: out, stats: { sweepRaw: out.length, calls: ps.length + rest.length, sec: Math.round((Date.now() - t0) / 1000), errors } };
   }
 
   async function collect(opts = {}) {
