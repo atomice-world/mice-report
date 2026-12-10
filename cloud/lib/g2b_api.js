@@ -42,28 +42,53 @@ globalThis.miceG2BApi = (() => {
   // 조회기간 제한(2026-11-11부터 7일 초과 시 07 에러) → 6일 구간 분할
   const windows = (now, days, span = 6) => { const w = []; for (let s = days; s > 0; s -= span) w.push([addDays(now, -s), addDays(now, -Math.max(0, s - span))]); return w; };
 
+
+  // ---------- 분류 스윕: 키워드 없이 용역 입찰공고 전체를 훑어 행사·회의·전시 기획대행 분류만 추린다 ----------
+  // 공공조달분류: 회의기획및대행서비스 / 국제행사기획및대행서비스 / 전시회기획및대행서비스 / 기타행사기획및대행서비스
+  const SWEEP_CLS = /회의기획|국제행사기획|전시회기획|기타행사기획/;
+  // 제목 보조어: 영문 표기·키워드 목록에 없던 회의형 단어 (2026-12-10 'REAIM 아태지역협의회 운영대행사(PCO)', 'R&D Conference' 누락 사례)
+  const SWEEP_EXTRA = /PCO|협의회|토론회|간담회|쇼케이스|콘서트형|Conference|Forum|Symposium|Summit|Workshop|Seminar|Congress|Expo|Fair/i;
+  async function sweep(opts = {}) {
+    const now = opts.now || new Date(); const t0 = Date.now(); const errors = []; const out = [];
+    for (const [a, b] of windows(now, opts.days || 36)) {
+      const p = { inqryDiv: '1', inqryBgnDt: stamp(a), inqryEndDt: stamp(b, true) };
+      let first; try { first = await call(BID + '/getBidPblancListInfoServc02', p); } catch (e) { errors.push(e.message); continue; }
+      const pages = Math.ceil((first.total || 0) / 999); const res = [first];
+      const r = await pool(Array.from({ length: Math.max(0, pages - 1) }, (_, i) => () => call(BID + '/getBidPblancListInfoServc02', { ...p, pageNo: String(i + 2) })), opts.conc || 8);
+      errors.push(...r.errs); res.push(...r.out.filter(Boolean));
+      for (const x of res) for (const it of x.items) { const nm = String(it.bidNtceNm || '');
+        if (SWEEP_CLS.test(it.pubPrcrmntClsfcNm || '') || KWS.some(w => nm.includes(w)) || SWEEP_EXTRA.test(nm)) out.push(it); }
+    }
+    return { raw: out, stats: { sweepRaw: out.length, sec: Math.round((Date.now() - t0) / 1000), errors } };
+  }
+
   async function collect(opts = {}) {
     const now = opts.now || new Date(); CALLS = 0;
     const maxPrice = opts.maxPrice || 300000000, maxBudget = Math.round(maxPrice * 1.1);
     const stats = {}; const errors = [];
     // ---------- 입찰공고 (용역) ----------
-    const tasks = []; for (const kw of KWS) for (const [a, b] of windows(now, opts.bidDays || 36))
+    const tasks = []; if (!opts.sweepRaw) for (const kw of KWS) for (const [a, b] of windows(now, opts.bidDays || 36))   // sweepRaw가 있으면 키워드 검색 생략(스윕이 상위집합)
       tasks.push(async () => ({ kw, ...(await call(BID + '/getBidPblancListInfoServcPPSSrch02', { inqryDiv: '1', inqryBgnDt: stamp(a), inqryEndDt: stamp(b, true), bidNtceNm: kw })) }));
     let r = await pool(tasks); errors.push(...r.errs);
     const map = new Map();
     for (const res of r.out) for (const x of res?.items || []) { const p = map.get(x.bidNtceNo); if (!p || x.bidNtceOrd > p.bidNtceOrd) map.set(x.bidNtceNo, { ...x, _kw: res.kw }); }
     stats.bidRaw = map.size;
+    // 분류 스윕(sweep) 결과 병합: 제목에 키워드가 없는 공고(예: '…협의회 운영대행사(PCO) 선정')를 공공조달분류로 보완
+    for (const x of opts.sweepRaw || []) { const p = map.get(x.bidNtceNo); if (!p || x.bidNtceOrd > p.bidNtceOrd) map.set(x.bidNtceNo, { ...x, _kw: p?._kw || ('분류:' + (x.pubPrcrmntClsfcNm || '')) }); }
+    stats.sweepRaw = (opts.sweepRaw || []).length;
     const bids = [];
     for (const x of map.values()) {
       if (/취소/.test(x.ntceKindNm || '')) continue;
-      const dl = kst(x.bidClseDt), posted = kst(x.bidNtceDt);
+      // 직찰·우편 입찰은 입찰마감이 비어 있음 → 개찰일시를 마감으로 사용(개찰이 지났으면 제외)
+      const dl0 = kst(x.bidClseDt), dl = dl0 || kst(x.opengDt), posted = kst(x.bidNtceDt);
       if (dl && dl <= now) continue; if (!dl && posted && posted < addDays(now, -30)) continue;
       const prsp = Number(x.presmptPrce) || 0, alot = Number(x.asignBdgtAmt) || 0;
       if (prsp ? prsp > maxPrice : (alot ? alot > maxBudget : true)) continue;
       const name = String(x.bidNtceNm || '').trim(), oder = x.ntceInsttNm || '', dmst = x.dminsttNm || '';
       let tier = tierOf(name); if (tier === 'event' && /국제행사|회의/.test(x.pubPrcrmntClsfcNm || '')) tier = 'core';
+      if (tier === 'event' && /^분류:/.test(x._kw || '') && /기타행사|전시회기획/.test(x.pubPrcrmntClsfcNm || '')) tier = 'border';   // 분류로만 잡힌 일반 행사 → 편집 검토 대상
       bids.push({ name, org: dmst && dmst !== oder ? `${oder}·${dmst}` : oder, prspPrce: prsp ? won(prsp) : `${won(alot)} (배정예산, 추정가격 미표기)`, prsp, alot,
-        deadline: dl ? mmdd(dl) : '', deadlineISO: dl?.toISOString() || null, postedISO: posted?.toISOString() || null, posted: mmdd(posted),
+        deadline: dl ? mmdd(dl) : '', deadlineISO: dl?.toISOString() || null, ...(dl && !dl0 ? { deadlineFrom: '개찰' } : {}), postedISO: posted?.toISOString() || null, posted: mmdd(posted),
         bidPbancNo: x.bidNtceNo, bidPbancOrd: x.bidNtceOrd, url: link(x.bidNtceNo, x.bidNtceOrd), status: x.ntceKindNm, method: String(x.sucsfbidMthdNm || x.cntrctCnclsMthdNm || '').split('-')[0],
         kind: x.srvceDivNm || '용역', category: x.pubPrcrmntClsfcNm || '', kw: x._kw, tier });
     }
@@ -122,5 +147,5 @@ globalThis.miceG2BApi = (() => {
     Object.assign(stats, { bids: bids.length, prespecs: prespecs.length, wins: wins.length, apiCalls: CALLS, errors: [...new Set(errors)].slice(0, 5) });
     return { generatedAt: now.toISOString(), source: 'data.go.kr', bids, prespecs, wins, stats };
   }
-  return { collect, KWS, CORE_KW, BORDER, tierOf };
+  return { collect, sweep, KWS, CORE_KW, BORDER, tierOf };
 })();
